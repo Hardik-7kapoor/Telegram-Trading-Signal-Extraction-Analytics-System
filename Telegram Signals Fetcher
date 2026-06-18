@@ -1,0 +1,108 @@
+import asyncio
+from telethon.sync import TelegramClient
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+import re
+import nest_asyncio
+
+nest_asyncio.apply()
+
+# --- 1. YOUR CREDENTIALS ---
+api_id = ''
+api_hash = ''
+
+# --- 2. CHANNEL LINK ---
+channel_link = "https://t.me/SureMeansSureFx"
+
+# --- 3. TIME RANGE IN IST ---
+ist_tz = ZoneInfo("Asia/Kolkata")
+start_time_local = datetime(2025, 10, 14, 8, 25, 0)
+end_time_local = datetime(2025, 10, 24, 3, 0, 0)
+
+start_time_ist = start_time_local.replace(tzinfo=ist_tz)
+end_time_ist = end_time_local.replace(tzinfo=ist_tz)
+start_time_utc = start_time_ist.astimezone(timezone.utc)
+end_time_utc = end_time_ist.astimezone(timezone.utc)
+
+# --- 4. FUNCTION TO EXTRACT SIGNAL DETAILS ---
+def parse_trade_message(text):
+    """Extract trading info from message text."""
+    text = text.upper()
+
+    # Basic pattern recognition
+    match = re.search(r"(NIFTY|BANKNIFTY).*?(\d{4,6}).*?([CP]E).*?(\d+)[/-](\d+)", text)
+    if not match:
+        return None
+
+    # Try to find Stoploss and Target
+    stoploss_match = re.search(r"STOP\s*LOSS\s*@?\s*(\d+)", text)
+    if not stoploss_match:
+        stoploss_match = re.search(r"SL\s*@?\s*(\d+)", text)
+
+    target_match = re.search(r"TARGET\s*@?\s*(\d+)[-/ ]?(\d+)?", text)
+
+    return {
+        "symbol": f"{match.group(1)} {match.group(2)} {match.group(3)}",
+        "entry_low": int(match.group(4)),
+        "entry_high": int(match.group(5)),
+        "stoploss": int(stoploss_match.group(1)) if stoploss_match else None,
+        "target1": int(target_match.group(1)) if target_match else None,
+        "target2": int(target_match.group(2)) if target_match and target_match.group(2) else None,
+    }
+
+# --- 5. MAIN FUNCTION ---
+async def main():
+    async with TelegramClient('my_session', api_id, api_hash) as client:
+        print("✅ Client connected successfully.\n")
+        channel = await client.get_entity(channel_link)
+
+        print(f"📅 Searching for messages between {start_time_ist.strftime('%Y-%m-%d %H:%M')} IST and {end_time_ist.strftime('%Y-%m-%d %H:%M')} IST")
+        print("--------------------------------------------------\n")
+
+        found_messages = []
+        trade_signals = []
+        message_count = 0
+
+        async for message in client.iter_messages(channel, offset_date=end_time_utc):
+            message_count += 1
+            msg_time_ist = message.date.astimezone(ist_tz)
+            print(f"Checking message #{message_count} from {msg_time_ist.strftime('%H:%M:%S')}...")
+
+            if message.date < start_time_utc:
+                print("\nReached the beginning of the time window. Stopping.\n")
+                break
+
+            await asyncio.sleep(0.4)
+
+            text = message.text or ""
+            print(f"   Found message in window. Text: {text[:150]}...\n")
+
+            found_messages.append(message)
+
+            trade = parse_trade_message(text)
+            if trade:
+                trade["signal_time"] = msg_time_ist
+                trade_signals.append(trade)
+
+        if not found_messages:
+            print("❌ No messages found in the specified time period.")
+        else:
+            print(f"\n✅ Finished! Found a total of {len(found_messages)} messages.\n")
+
+        if trade_signals:
+            print("📊 Extracted Trade Signals:\n")
+            for t in trade_signals:
+                print(f"   • Symbol: {t['symbol']}")
+                print(f"     Entry: {t['entry_low']} - {t['entry_high']}")
+                print(f"     Stoploss: {t['stoploss']}")
+                print(f"     Target: {t['target1']} - {t['target2']}")
+                print(f"     Time: {t['signal_time']}\n")
+        else:
+            print("⚠️ No valid trade signals parsed.")
+
+        return trade_signals
+
+
+# --- 6. RUN ---
+if __name__ == "__main__":
+    signals = asyncio.run(main())
